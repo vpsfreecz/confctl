@@ -1,5 +1,6 @@
 {
   config,
+  options,
   lib,
   pkgs,
   confMachine,
@@ -192,7 +193,8 @@ in
     services.nginx = {
       enable = true;
 
-      appendConfig = ''
+      # Newer NixOS generates this directive and defaults to automatic sizing.
+      appendConfig = mkIf (!(options.services.nginx ? workerProcesses)) ''
         worker_processes auto;
       '';
 
