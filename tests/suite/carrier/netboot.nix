@@ -76,6 +76,7 @@ import ../../make-test.nix (
       nixos = {
         spin = "nixos";
         config = null;
+        testShellTransport = "virtserialport";
         memory = pxeMachineMemory;
         cpus = 2;
         cpu = {
@@ -96,6 +97,7 @@ import ../../make-test.nix (
       vpsadminos = {
         spin = "vpsadminos";
         config = null;
+        testShellTransport = "virtserialport";
         memory = pxeMachineMemory;
         cpus = 2;
         cpu = {
@@ -329,6 +331,7 @@ import ../../make-test.nix (
             ];
 
             networking.hostName = "#{NIXOS_MACHINE}";
+            osvm.testShellTransport = "virtserialport";
             time.timeZone = lib.mkForce "UTC";
             networking.useDHCP = lib.mkForce true;
             networking.nameservers = [ "#{PXE_ADDRESS}" ];
@@ -670,37 +673,67 @@ import ../../make-test.nix (
       end
 
       def boot_id(machine)
-        _, out = machine.succeeds('cat /proc/sys/kernel/random/boot_id')
-        out.strip
+        _, out = machine.succeeds('cat /proc/sys/kernel/random/boot_id', timeout: 30)
+        id = out.strip
+        expect(id).not_to be_empty
+        id
       end
 
-      def wait_for_reboot!(machine, previous_boot_id:, timeout:)
-        wait_for_block(name: "#{machine.name} reboot after kexec", timeout:) do
-          begin
-            _, out = machine.execute('cat /proc/sys/kernel/random/boot_id', timeout: 10)
-            next(false) if out.strip == previous_boot_id
-
-            true
-          rescue OsVm::MachineShellClosed, OsVm::TimeoutError, OsVm::Error
-            next(false)
+      # Use the pinned runner's existing socket for this test only. Its usual
+      # shell wait returns early once a shell has ever reported ready.
+      module NetbootShellConnection
+        module ConnectedShell
+          def netboot_connection
+            accept
           end
         end
 
-        machine.wait_for_boot(timeout: 30)
+        def netboot_connection
+          current_shell.extend(ConnectedShell).netboot_connection
+        end
+      end
+
+      def wait_for_reboot!(machine, connection:, console_offset:, timeout:)
+        pending = +""
+        ready = false
+        wait_for_block(name: "#{machine.name} reboot and test shell after kexec", timeout:) do
+          console = machine.console_output.byteslice(console_offset..)
+          failure = console[/confctl netboot: kexec-netboot --exec returned status \d+/]
+          raise failure if failure
+
+          chunk = connection.read_nonblock(4096, exception: false)
+          raise OsVm::MachineShellClosed, "#{machine.name} test shell disconnected during kexec" if chunk.nil?
+
+          if chunk != :wait_readable
+            pending << chunk
+            if (newline = pending.rindex("\n"))
+              frames = pending.slice!(0..newline)
+              ready ||= frames.each_line.include?("test-shell-ready\n")
+            end
+          end
+
+          ready && console.include?("#{machine.name}-machine login:")
+        end
       end
 
       def kexec_netboot!(machine, load_args: [], boot_timeout:)
         previous_boot_id = boot_id(machine)
         machine.succeeds(Shellwords.join(['kexec-netboot', *load_args]))
 
-        begin
-          machine.execute('kexec-netboot --exec', timeout: 120)
-        rescue OsVm::MachineShellClosed
-          # The old shell can disappear either during the exec call itself or
-          # slightly later as the new kernel takes over.
+        connection = machine.extend(NetbootShellConnection).netboot_connection
+        unless connection.read_nonblock(4096, exception: false) == :wait_readable
+          raise OsVm::Error, "#{machine.name} test shell was not idle after loading the kexec kernel"
         end
 
-        wait_for_reboot!(machine, previous_boot_id:, timeout: boot_timeout)
+        console_offset = machine.console_output.bytesize
+        # The old shell has acknowledged the load. Send exec without a reply
+        # frame, since successful kexec replaces the shell that would send it.
+        exec_command = %q({ kexec-netboot --exec; printf '\nconfctl netboot: kexec-netboot --exec returned status %s\n' "$?"; } >/dev/ttyS0 2>&1)
+        # Match osvm's padding because virtconsole can drop leading bytes.
+        connection.puts((' ' * 10) + exec_command)
+
+        wait_for_reboot!(machine, connection:, console_offset:, timeout: boot_timeout)
+        expect(boot_id(machine)).not_to eq(previous_boot_id)
       end
 
       def assert_marker!(machine, marker)
