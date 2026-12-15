@@ -1,4 +1,5 @@
 require 'uri'
+require 'confctl/flake_lock'
 require 'confctl/inputs/lock_graph'
 require 'confctl/inputs/git_compare'
 
@@ -27,8 +28,11 @@ module ConfCtl
       GIT_INTEGER_ATTRIBUTES = %w[lastModified revCount].freeze
       GIT_ATTRIBUTES = (%w[type url rev] + GIT_STRING_ATTRIBUTES + GIT_BOOLEAN_ATTRIBUTES + GIT_INTEGER_ATTRIBUTES).freeze
 
-      HTTPS_REPOSITORY = %r{\Ahttps://(?:\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.?)(?::[0-9]+)?/}
-      AMBIGUOUS_PATH = %r{//|/(?:\.|%2e){1,2}(?:/|\z)|%(?:[01][0-9a-f]|23|25|2f|3f|5c|7f)}i
+      GIT_SCHEMES = %w[http https ssh git file ftp ftps].freeze
+      GIT_HOST = /\A(?:\[[0-9a-f:.]+\]|[a-z0-9_][a-z0-9_-]*(?:\.[a-z0-9_-]+)*\.?)\z/i
+      SSH_USERNAME = /\A[a-z0-9_][a-z0-9_.-]*\z/i
+      AMBIGUOUS_PATH = %r{//|/(?:\.|%2e){1,2}(?:/|\z)|%(?:[01][0-9a-f]|2f|5c|7f)}i
+      AMBIGUOUS_NETWORK_ESCAPE = /%(?:23|25|3f)/i
 
       class UnsupportedSource < StandardError; end
 
@@ -160,8 +164,8 @@ module ConfCtl
 
       def git_source(locked)
         validate_revision!(locked['rev'])
-        url = https_clone_url(locked['url'])
-        raise UnsupportedSource, 'Changed Git dependency requires an unambiguous HTTPS repository URL' unless url
+        url = git_clone_url(locked['url'])
+        raise UnsupportedSource, 'Changed Git dependency requires a supported, unambiguous Git repository URL' unless url
 
         unless (locked.keys - GIT_ATTRIBUTES).empty? &&
                GIT_STRING_ATTRIBUTES.all? { |key| !locked.has_key?(key) || locked[key].is_a?(String) } &&
@@ -173,21 +177,31 @@ module ConfCtl
         Source.new(url: url, identity: locked.except(*GIT_REVISION_METADATA))
       end
 
-      def https_clone_url(value)
-        return unless value.is_a?(String) && value.ascii_only?
+      def git_clone_url(value)
+        return unless value.is_a?(String) && value.ascii_only? && !value.match?(/[[:cntrl:]]/)
 
-        url = value.delete_prefix('git+')
-        # Check the literal authority as URI.parse can discard an empty user
-        # or port. Keep the URL spelling for Git and the mirror cache key.
-        return unless HTTPS_REPOSITORY.match?(url)
+        url = FlakeLock.git_clone_url(value)
+        # Inspect the raw parts so empty ports and userinfo are still visible.
+        scheme, user, host, port, _registry, path, _opaque, query, fragment = URI::RFC3986_PARSER.split(url)
+        return unless GIT_SCHEMES.include?(scheme) && url.start_with?("#{scheme}://")
+        return if query || fragment
+        return unless valid_git_authority?(scheme, user, host, port)
 
-        uri = URI.parse(url)
-        return if uri.query || uri.fragment || !uri.port.between?(1, 65_535)
-        return if uri.path == '/' || AMBIGUOUS_PATH.match?(uri.path)
+        # Older Nix prefixed a slash even for an absolute SCP-style SSH path.
+        path = path.delete_prefix('/') if scheme == 'ssh' && path&.start_with?('//')
+        return unless path&.start_with?('/') && path != '/' && !AMBIGUOUS_PATH.match?(path)
+        return if scheme != 'file' && AMBIGUOUS_NETWORK_ESCAPE.match?(path)
 
         url
       rescue URI::Error
         nil
+      end
+
+      def valid_git_authority?(scheme, user, host, port)
+        return host == '' && user.nil? && port.nil? if scheme == 'file'
+
+        GIT_HOST.match?(host) && (port.nil? || port.to_i.between?(1, 65_535)) &&
+          (user.nil? || (scheme == 'ssh' && SSH_USERNAME.match?(user)))
       end
 
       def validate_revision!(rev)

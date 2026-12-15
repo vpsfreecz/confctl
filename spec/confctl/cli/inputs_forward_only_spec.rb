@@ -147,6 +147,44 @@ RSpec.describe 'check-update CLI statuses' do
       expect(res.err).to include('version-7')
     end
   end
+
+  it 'checks real Git ancestry for Nix-generated absolute file locks' do
+    Dir.mktmpdir('confctl-check-file-git-') do |dir|
+      repo = File.join(dir, 'source repo')
+      conf = File.join(dir, 'conf')
+      FileUtils.mkdir_p([repo, conf])
+      init_git_repo(repo)
+
+      file_url = "file:#{dir}/source%20repo"
+      File.write(File.join(conf, 'flake.nix'), <<~NIX)
+        {
+          inputs.source = { type = "git"; url = "#{file_url}"; flake = false; };
+          outputs = { self, ... }: {};
+        }
+      NIX
+
+      lock_path = File.join(conf, 'flake.lock')
+      paths = %w[old.lock new.lock].map do |name|
+        File.write(File.join(repo, 'data'), name)
+        git_commit_all(repo, "fixture: #{name}")
+        result = run_cmd('nix', '--extra-experimental-features', 'nix-command flakes', 'flake', 'lock', "path:#{conf}", chdir: conf)
+        expect(result.success?).to be(true), result.err
+        expect(JSON.parse(File.read(lock_path)).dig('nodes', 'source', 'locked')).to include('url' => file_url, 'type' => 'git')
+        File.join(conf, name).tap { |path| File.rename(lock_path, path) }
+      end
+      original_bytes = paths.map { |path| File.binread(path) }
+      cache = File.join(dir, 'cache')
+
+      [paths, paths.reverse].zip([0, 3]).each do |(from, to), status|
+        result = run_confctl(
+          'inputs', 'check-update', '--old-lock', from, '--new-lock', to,
+          chdir: conf, env: { 'XDG_CACHE_HOME' => cache }
+        )
+        expect(result.status.exitstatus).to eq(status), result.err
+      end
+      expect(paths.map { |path| File.binread(path) }).to eq(original_bytes)
+    end
+  end
 end
 
 RSpec.describe 'guarded channel update compatibility' do

@@ -13,6 +13,10 @@ module ConfCtl
       load(path)
     end
 
+    def self.git_clone_url(url)
+      url.delete_prefix('git+').sub(%r{\Afile:/(?!/)}, 'file:///')
+    end
+
     attr_reader :path, :data
 
     def initialize(path, data)
@@ -58,9 +62,10 @@ module ConfCtl
     end
 
     def derive_url(original, locked)
+      return self.class.git_clone_url(locked['url']) if locked && locked['type'] == 'git' && locked['url'].is_a?(String)
+
       url = (locked && locked['url']) || (original && original['url'])
       url = url.sub(/^git\+/, '') if url.is_a?(String)
-      return url if locked && locked['type'] == 'git' && locked['url'].is_a?(String)
 
       if (locked && locked['type'] == 'github') || (original && original['type'] == 'github')
         owner = (locked && locked['owner']) || (original && original['owner'])

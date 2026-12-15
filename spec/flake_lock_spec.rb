@@ -27,4 +27,11 @@ RSpec.describe ConfCtl::FlakeLock do
     locked.delete('url')
     expect(lock.node_info('locked' => locked, 'original' => original)).to include(url: 'https://github.com/NixOS/nixpkgs')
   end
+
+  it 'resolves a Nix local Git URL to the clone spelling used by the guard' do
+    lock = described_class.new('flake.lock', {})
+    locked = { 'type' => 'git', 'url' => 'file:/srv/Repo%20name.git' }
+    expect(lock.node_info('locked' => locked)).to include(url: 'file:///srv/Repo%20name.git')
+    expect(locked['url']).to eq('file:/srv/Repo%20name.git')
+  end
 end

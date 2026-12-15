@@ -141,12 +141,23 @@ RSpec.describe ConfCtl::Inputs::ForwardGuard do
       expect(result.changes.map(&:path)).to eq(['alias', 'parent/leaf'])
     end
 
-    it 'strips only the Nix wrapper and preserves a bracketed IPv6 host and explicit port' do
-      clone_url = 'https://[2001:db8::1]:8443/group/Project.git'
-      old['nodes']['l']['locked']['url'] = "git+#{clone_url}"
-      locked['rev'] = 'c' * 40
-      compare(url: clone_url, old_rev: 'b' * 40)
-      expect(guard.validate(old, candidate)).to be_success
+    {
+      'git+https://[2001:db8::1]:8443/group/Project.git' => 'https://[2001:db8::1]:8443/group/Project.git',
+      'git+http://git.example.test:8080/Repo.git' => 'http://git.example.test:8080/Repo.git',
+      'ssh://git-user@private_git:2222/~/Repo.git' => 'ssh://git-user@private_git:2222/~/Repo.git',
+      'git+ssh://git@example.test//srv/Repo.git' => 'ssh://git@example.test//srv/Repo.git',
+      'git://git.example.test:9418/Repo.git' => 'git://git.example.test:9418/Repo.git',
+      'ftp://git.example.test/Repo.git' => 'ftp://git.example.test/Repo.git',
+      'git+ftps://git.example.test/Repo.git' => 'ftps://git.example.test/Repo.git',
+      'git+file:///srv/Repo%20%25name.git' => 'file:///srv/Repo%20%25name.git',
+      'file:/srv/Repo.git' => 'file:///srv/Repo.git'
+    }.each do |locator, clone_url|
+      it "uses #{clone_url} as the mirror URL for #{locator}" do
+        old['nodes']['l']['locked']['url'] = locator
+        locked['rev'] = 'c' * 40
+        compare(url: clone_url, old_rev: 'b' * 40)
+        expect(guard.validate(old, candidate)).to be_success
+      end
     end
 
     {
@@ -171,6 +182,22 @@ RSpec.describe ConfCtl::Inputs::ForwardGuard do
     it 'rejects switching fetcher types even when they resolve to the same repository' do
       old['nodes']['l']['locked'] = source('b' * 40, 'dependency').fetch('locked')
       locked.replace('type' => 'git', 'url' => 'https://github.com/example/dependency', 'rev' => 'c' * 40)
+      expect(provider).not_to receive(:compare)
+      expect(guard.validate(old, candidate).rejections.map(&:kind).uniq).to eq([:source_changed])
+    end
+
+    it 'requires the locked transport and SSH username to stay stable' do
+      old['nodes']['l']['locked']['url'] = 'ssh://git@example.test/Repo.git'
+      expect(provider).not_to receive(:compare)
+      %w[https://example.test/Repo.git ssh://other@example.test/Repo.git].each do |changed_url|
+        locked.merge!('url' => changed_url, 'rev' => 'c' * 40)
+        expect(guard.validate(old, candidate).rejections.map(&:kind).uniq).to eq([:source_changed])
+      end
+    end
+
+    it 'keeps the raw locked identity when a URL has equivalent Git spellings' do
+      old['nodes']['l']['locked']['url'] = 'file:/srv/Repo.git'
+      locked.merge!('url' => 'file:///srv/Repo.git', 'rev' => 'c' * 40)
       expect(provider).not_to receive(:compare)
       expect(guard.validate(old, candidate).rejections.map(&:kind).uniq).to eq([:source_changed])
     end
@@ -201,11 +228,23 @@ RSpec.describe ConfCtl::Inputs::ForwardGuard do
       'credentials' => 'https://user:fixture-secret@gitlab.example.test/group/repo.git',
       'empty user info' => 'https://@gitlab.example.test/group/repo.git',
       'empty port' => 'https://gitlab.example.test:/group/repo.git',
+      'invalid port' => 'ssh://git.example.test:65536/group/repo.git',
       'query' => 'https://gitlab.example.test/group/repo.git?token=fixture-secret',
       'fragment' => 'https://gitlab.example.test/group/repo.git#fixture-secret',
       'remote-helper syntax' => 'https::fixture-secret',
-      'SSH transport' => 'ssh://gitlab.example.test/group/repo.git',
+      'arbitrary transport' => 'ext://fixture-secret',
+      'SCP syntax in a lock' => 'git@gitlab.example.test:/group/repo.git',
+      'SSH password' => 'ssh://git:fixture-secret@gitlab.example.test/group/repo.git',
+      'option-like SSH username' => 'ssh://-abc@gitlab.example.test/group/repo.git',
+      'encoded SSH username separator' => 'ssh://git%40user@gitlab.example.test/group/repo.git',
+      'option-like SSH hostname' => 'ssh://-fixture-secret/group/repo.git',
+      'missing host' => 'git:///group/repo.git',
       'missing repository path' => 'https://gitlab.example.test/',
+      'unsupported file authority' => 'file://fixture-secret/group/repo.git',
+      'relative file path' => 'file:group/repo.git',
+      'relative bare path' => './group/repo.git',
+      'option-like locator' => '--upload-pack=fixture-secret',
+      'encoded control character' => 'file:///group/Repo%00.git',
       'encoded slash' => 'https://gitlab.example.test/group%2Frepo.git',
       'dot segments' => 'https://gitlab.example.test/group/%2e./repo.git',
       'malformed escape' => 'https://gitlab.example.test/group/%wo.git'

@@ -225,10 +225,19 @@ not search for the largest acceptable combination or retry skipped attempts.
 
 Each existing Git revision must equal or be an ancestor of its replacement in
 the same source. The guard supports `github.com` lock entries and generic
-`type = "git"` entries with an HTTPS repository URL, including `flake = false`
-inputs. Both require full commit SHAs. For generic inputs, put Nix options
-such as `ref` in the flake reference. The locked repository URL must be free
-of credentials, query parameters, and fragments.
+`type = "git"` entries, including `flake = false` inputs. Both require full
+SHA-1 commit IDs. For generic entries, Git uses the locked repository URL over
+HTTPS, HTTP, SSH, Git, FTP, or FTPS, or reads an absolute `file:///` URL.
+For an absolute `file:/` URL, confctl adds the two slashes Git expects.
+The installed Git must support the transport.
+
+Put Nix options such as `ref` in the flake reference. Network URLs need a
+repository path beyond the hostname. An SSH username may contain letters,
+digits, underscores, dots, and hyphens and must start with a letter, digit,
+or underscore. For SCP-style declarations, the guard uses the SSH URL that
+Nix writes to the lock. Passwords, query parameters, fragments and custom Git
+transport helpers are unsupported. The old and new lock entries must use the
+same URL spelling, including the scheme or file URL form.
 
 The guard checks ancestry with Git, using the same full repository mirrors
 as changelogs. Public Git history needs no provider API token. Private
