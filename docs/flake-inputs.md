@@ -224,13 +224,17 @@ The deterministic pass can conservatively skip interdependent updates; it does
 not search for the largest acceptable combination or retry skipped attempts.
 
 Each existing Git revision must equal or be an ancestor of its replacement in
-the same supported source. Currently the ancestry provider supports
-`github.com` sources with full immutable Git revisions, including
-`flake = false` sources. It checks commit ancestry with Git using the same full
-repository mirrors as changelogs. It does not use GitHub's compare API or read
-API tokens. Git's ordinary URL and authentication configuration remains in
-effect; inaccessible sources are evidence errors. Nix resolves the candidate
-separately and may still use GitHub APIs through its own fetcher.
+the same source. The guard supports `github.com` lock entries and generic
+`type = "git"` entries with an HTTPS repository URL, including `flake = false`
+inputs. Both require full commit SHAs. For generic inputs, put Nix options
+such as `ref` in the flake reference. The locked repository URL must be free
+of credentials, query parameters, and fragments.
+
+The guard checks ancestry with Git, using the same full repository mirrors
+as changelogs. Public Git history needs no provider API token. Private
+repositories use Git's ordinary authentication configuration. An inaccessible
+repository is an evidence error. Nix resolves the candidate separately and
+may use provider APIs through its fetcher.
 
 Mirrors are stored in `${XDG_CACHE_HOME:-$HOME/.cache}/confctl/git-mirrors`.
 Each directory is named by the SHA256 digest of its exact source URL, preserving
@@ -269,8 +273,9 @@ Changing the original branch/ref declaration alone is not a source-content
 change when the locked source is identical.
 
 A rejection or evidence error leaves the original lock, index and HEAD
-untouched by confctl. Nix failures, malformed candidates, cached GitHub metadata
-fallback warnings and unavailable ancestry evidence all stop the update.
+untouched by confctl. Nix failures, malformed candidates and unavailable ancestry
+evidence stop the update. The guard also refuses candidates when Nix warns that
+it used cached Git refs or GitHub metadata after a failed refresh.
 Concurrent checkout changes stop installation and are left for the writer to
 reconcile. A commit-hook failure after installation returns failure and leaves
 the validated candidate in place; hook side effects are not rolled back.

@@ -32,6 +32,16 @@ RSpec.describe 'Nix cached fallback handling' do
     end
   end
 
+  it 'allows an unguarded flake update that used a cached Git ref' do
+    warning = "warning: could not update local clone of Git repository 'https://gitlab.example.invalid/group/project.git'; continuing with the most recent version"
+    allow(cmd).to receive(:run).and_return(TTY::Command::Result.new(0, '', warning))
+    Dir.mktmpdir do |dir|
+      expect do
+        ConfCtl::Inputs::Updater.send(:run_nix_flake_update!, dir, ['source'])
+      end.not_to raise_error
+    end
+  end
+
   it 'fails flake locks that used cached GitHub metadata' do
     Dir.mktmpdir do |dir|
       tmpfile = File.join(dir, 'flake.lock.tmp')

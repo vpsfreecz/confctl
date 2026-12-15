@@ -47,6 +47,7 @@ module ConfCtl
 
       def self.run_nix_flake_update!(conf_dir, inputs, reference: nil, output: nil)
         cmd = ConfCtl::SystemCommand.new
+        guarded = !reference.nil? && !output.nil?
         extra_experimental = false
 
         loop do
@@ -56,13 +57,13 @@ module ConfCtl
             args << '--extra-experimental-features' << 'flakes'
           end
           args << 'flake' << 'update'
-          args.push('--reference-lock-file', reference, '--output-lock-file', output) if reference && output
+          args.push('--reference-lock-file', reference, '--output-lock-file', output) if guarded
           args.concat(inputs) if inputs
 
           begin
             result = Dir.chdir(conf_dir) { cmd.run(*args) }
-            ConfCtl::Inputs::NixOutputGuard.check!(result)
-            if output && [result.stdout, result.stderr].compact.join("\n").match?(/does not match any input/i)
+            ConfCtl::Inputs::NixOutputGuard.check!(result, guarded: guarded)
+            if guarded && [result.stdout, result.stderr].compact.join("\n").match?(/does not match any input/i)
               raise ConfCtl::Error, 'Nix did not match the requested update input; no lock was installed'
             end
 

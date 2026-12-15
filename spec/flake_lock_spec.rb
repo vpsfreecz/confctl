@@ -18,4 +18,13 @@ RSpec.describe ConfCtl::FlakeLock do
     expect(lock.input_info('nixpkgs')).to include(rev: 'a' * 40, url: 'https://github.com/NixOS/nixpkgs')
     expect(lock.input_info('package/os/nixpkgs')).to eq(lock.input_info('nixpkgs'))
   end
+
+  it 'uses the locked Git URL ahead of original GitHub fields' do
+    lock = described_class.new('flake.lock', {})
+    original = { 'type' => 'github', 'owner' => 'NixOS', 'repo' => 'nixpkgs' }
+    locked = { 'type' => 'git', 'url' => 'git+https://gitlab.example.test/team/nixpkgs.git' }
+    expect(lock.node_info('locked' => locked, 'original' => original)).to include(url: 'https://gitlab.example.test/team/nixpkgs.git')
+    locked.delete('url')
+    expect(lock.node_info('locked' => locked, 'original' => original)).to include(url: 'https://github.com/NixOS/nixpkgs')
+  end
 end

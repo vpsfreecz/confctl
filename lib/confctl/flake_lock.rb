@@ -60,6 +60,7 @@ module ConfCtl
     def derive_url(original, locked)
       url = (locked && locked['url']) || (original && original['url'])
       url = url.sub(/^git\+/, '') if url.is_a?(String)
+      return url if locked && locked['type'] == 'git' && locked['url'].is_a?(String)
 
       if (locked && locked['type'] == 'github') || (original && original['type'] == 'github')
         owner = (locked && locked['owner']) || (original && original['owner'])

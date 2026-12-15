@@ -1,3 +1,4 @@
+require 'uri'
 require 'confctl/inputs/lock_graph'
 require 'confctl/inputs/git_compare'
 
@@ -17,6 +18,17 @@ module ConfCtl
       end
 
       Rejection = Struct.new(:kind, :path, :old_rev, :new_rev)
+      Source = Struct.new(:url, :identity)
+
+      GITHUB_NAME = /\A[A-Za-z0-9_.-]+\z/
+      GIT_REVISION_METADATA = %w[rev narHash lastModified revCount].freeze
+      GIT_STRING_ATTRIBUTES = %w[ref dir name keytype publicKey publicKeys narHash].freeze
+      GIT_BOOLEAN_ATTRIBUTES = %w[submodules lfs exportIgnore shallow allRefs verifyCommit].freeze
+      GIT_INTEGER_ATTRIBUTES = %w[lastModified revCount].freeze
+      GIT_ATTRIBUTES = (%w[type url rev] + GIT_STRING_ATTRIBUTES + GIT_BOOLEAN_ATTRIBUTES + GIT_INTEGER_ATTRIBUTES).freeze
+
+      HTTPS_REPOSITORY = %r{\Ahttps://(?:\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.?)(?::[0-9]+)?/}
+      AMBIGUOUS_PATH = %r{//|/(?:\.|%2e){1,2}(?:/|\z)|%(?:[01][0-9a-f]|23|25|2f|3f|5c|7f)}i
 
       class UnsupportedSource < StandardError; end
 
@@ -62,7 +74,7 @@ module ConfCtl
       protected
 
       def same_source?(old_node, new_node)
-        old_node && new_node && old_node['locked'] == new_node['locked'] &&
+        old_node && new_node && old_node['locked'].eql?(new_node['locked']) &&
           old_node.fetch('flake', true) == new_node.fetch('flake', true)
       end
 
@@ -76,7 +88,7 @@ module ConfCtl
         return if change.old_node.nil?
 
         old_source = source(change.old_node)
-        if old_source != new_source || change.old_node.fetch('flake', true) != change.new_node.fetch('flake', true)
+        if old_source.identity != new_source.identity || change.old_node.fetch('flake', true) != change.new_node.fetch('flake', true)
           reject_change(change, :source_changed, "#{change.path}: source or extraction attributes changed; manual review required", rejected, rejections)
           return
         end
@@ -86,13 +98,10 @@ module ConfCtl
           return
         end
 
-        key = [old_source, change.old_rev, change.new_rev]
+        key = [new_source.url, change.old_rev, change.new_rev]
         outcome = cache.fetch(key) do
           cache[key] = begin
-            @provider.compare(
-              owner: change.new_node['locked']['owner'], repo: change.new_node['locked']['repo'],
-              old_rev: change.old_rev, new_rev: change.new_rev
-            )
+            @provider.compare(url: new_source.url, old_rev: change.old_rev, new_rev: change.new_rev)
           rescue GitCompare::Error => e
             e
           end
@@ -115,16 +124,24 @@ module ConfCtl
 
       def source(node)
         locked = node['locked']
-        unless locked['type'] == 'github' && [nil, 'github.com'].include?(locked['host']) &&
+        case locked['type']
+        when 'github' then github_source(locked)
+        when 'git' then git_source(locked)
+        else
+          raise UnsupportedSource, 'Changed dependency is not a supported Git source'
+        end
+      end
+
+      def github_source(locked)
+        unless [nil, 'github.com'].include?(locked['host']) &&
                %w[owner repo].all? do |key|
                  value = locked[key]
-                 value.is_a?(String) && GitCompare::NAME.match?(value) && !%w[. ..].include?(value)
+                 value.is_a?(String) && value.ascii_only? && GITHUB_NAME.match?(value) && !%w[. ..].include?(value)
                end
           raise UnsupportedSource, 'Changed dependency is not a supported github.com source'
         end
-        unless locked['rev'].is_a?(String) && GitCompare::SHA.match?(locked['rev'])
-          raise UnsupportedSource, 'Changed dependency lacks a full immutable Git revision'
-        end
+
+        validate_revision!(locked['rev'])
 
         allowed = %w[type owner repo host rev narHash lastModified dir]
         unless (locked.keys - allowed).empty? &&
@@ -134,9 +151,49 @@ module ConfCtl
           raise UnsupportedSource, 'Unsupported GitHub source attributes'
         end
 
-        locked.except('rev', 'narHash', 'lastModified').merge(
+        identity = locked.except('rev', 'narHash', 'lastModified').merge(
           'owner' => locked['owner'].downcase, 'repo' => locked['repo'].downcase, 'host' => 'github.com'
         )
+        # Preserve the exact URL used by existing mirrors and changelogs.
+        Source.new(url: "https://github.com/#{locked['owner']}/#{locked['repo']}", identity: identity)
+      end
+
+      def git_source(locked)
+        validate_revision!(locked['rev'])
+        url = https_clone_url(locked['url'])
+        raise UnsupportedSource, 'Changed Git dependency requires an unambiguous HTTPS repository URL' unless url
+
+        unless (locked.keys - GIT_ATTRIBUTES).empty? &&
+               GIT_STRING_ATTRIBUTES.all? { |key| !locked.has_key?(key) || locked[key].is_a?(String) } &&
+               GIT_BOOLEAN_ATTRIBUTES.all? { |key| !locked.has_key?(key) || [true, false].include?(locked[key]) } &&
+               GIT_INTEGER_ATTRIBUTES.all? { |key| !locked.has_key?(key) || (locked[key].is_a?(Integer) && locked[key] >= 0) }
+          raise UnsupportedSource, 'Unsupported Git source attributes'
+        end
+
+        Source.new(url: url, identity: locked.except(*GIT_REVISION_METADATA))
+      end
+
+      def https_clone_url(value)
+        return unless value.is_a?(String) && value.ascii_only?
+
+        url = value.delete_prefix('git+')
+        # Check the literal authority as URI.parse can discard an empty user
+        # or port. Keep the URL spelling for Git and the mirror cache key.
+        return unless HTTPS_REPOSITORY.match?(url)
+
+        uri = URI.parse(url)
+        return if uri.query || uri.fragment || !uri.port.between?(1, 65_535)
+        return if uri.path == '/' || AMBIGUOUS_PATH.match?(uri.path)
+
+        url
+      rescue URI::Error
+        nil
+      end
+
+      def validate_revision!(rev)
+        return if rev.is_a?(String) && rev.ascii_only? && GitCompare::SHA.match?(rev)
+
+        raise UnsupportedSource, 'Changed dependency lacks a full immutable Git revision'
       end
     end
   end

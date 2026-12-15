@@ -109,6 +109,102 @@ RSpec.describe ConfCtl::Inputs::GuardedUpdate do
     expect_preserved
   end
 
+  context 'with a generic HTTPS Git lock and real Git ancestry' do
+    let(:url) { 'https://gitlab.example.invalid/group/subgroup/project.git' }
+    let(:new_rev) { @forward }
+    let(:cache) { File.join(@fixture_dir, 'cache') }
+
+    around do |example|
+      Dir.mktmpdir('confctl-https-git-') do |dir|
+        @fixture_dir = dir
+        environment = {
+          'GIT_CONFIG_GLOBAL' => File.join(dir, 'gitconfig'), 'GIT_CONFIG_NOSYSTEM' => '1',
+          'GIT_CONFIG_COUNT' => nil, 'GIT_CONFIG_PARAMETERS' => nil, 'GIT_TERMINAL_PROMPT' => '0'
+        }
+        saved = environment.keys.to_h { |key| [key, ENV.fetch(key, nil)] }
+        ENV.update(environment)
+        example.run
+      ensure
+        ENV.update(saved)
+      end
+    end
+
+    before do
+      origin = File.join(@fixture_dir, 'origin')
+      FileUtils.mkdir_p(origin)
+      init_git_repo(origin)
+      main = run_cmd('git', 'symbolic-ref', 'HEAD', 'refs/heads/main', chdir: origin)
+      expect(main.success?).to be(true), main.err
+      @initial, pinned, @forward = %w[initial pinned forward].map do |step|
+        File.write(File.join(origin, 'history'), step)
+        git_commit_all(origin, step)
+        run_cmd('git', 'rev-parse', 'HEAD', chdir: origin).out.strip
+      end
+      rewrite = run_cmd('git', 'config', '--global', "url.file://#{origin}.insteadOf", url, chdir: origin)
+      expect(rewrite.success?).to be(true), rewrite.err
+      allow(ConfCtl).to receive(:cache_dir).and_return(cache)
+      allow(ConfCtl::Inputs::GitCompare).to receive(:new).and_call_original
+
+      old_data['nodes']['source'] = {
+        'flake' => false,
+        'locked' => {
+          'lastModified' => 1_750_000_000, 'narHash' => "sha256-#{Digest::SHA256.base64digest(pinned)}",
+          'ref' => 'refs/heads/main', 'rev' => pinned, 'revCount' => 2, 'type' => 'git', 'url' => url
+        },
+        'original' => { 'ref' => 'refs/heads/main', 'type' => 'git', 'url' => url }
+      }
+      File.write(File.join(@conf_dir, 'flake.lock'), JSON.pretty_generate(old_data))
+      git_commit_all(@conf_dir, 'fixture: generic Git lock')
+      @before_state = repository_state
+    end
+
+    it 'checks real ancestry and reuses the exact repository mirror for the guarded changelog' do
+      candidate['nodes']['source']['locked'].merge!(
+        'revCount' => 3, 'lastModified' => 1_750_000_001, 'narHash' => "sha256-#{Digest::SHA256.base64digest(new_rev)}"
+      )
+      expect(ConfCtl::Inputs::GitCommit).to receive(:commit!).once do |**args|
+        expect(args[:message]).to include(new_rev[0, 8], 'forward')
+      end
+      expect(update(commit: true, changelog: true)).to include(status: :updated, changed: true)
+      expect(JSON.parse(File.read(File.join(@conf_dir, 'flake.lock')))).to eq(candidate)
+      expect(Dir.children(File.join(cache, 'git-mirrors'))).to contain_exactly(
+        Digest::SHA256.hexdigest(url), "#{Digest::SHA256.hexdigest(url)}.lock"
+      )
+    end
+
+    it 'skips a behind-only attempt from the same Git repository' do
+      candidate['nodes']['source']['locked']['rev'] = @initial
+      response = update(commit: true)
+      expect(response).to include(status: :unchanged, changed: false)
+      expect(response[:skipped].first[:rejections].map(&:kind)).to eq([:behind])
+      expect_preserved
+    end
+
+    it 'preserves the original lock, index and HEAD when Git cannot find a commit' do
+      candidate['nodes']['source']['locked']['rev'] = 'f' * 40
+      response = update(commit: true)
+      expect(response).to include(status: :error, changed: false)
+      expect(response[:issues].join).to include('cache')
+      expect(response[:issues].join).not_to include(url, @fixture_dir)
+      expect_preserved
+    end
+
+    it 'rejects an unchanged candidate when Nix used an expired Git HEAD ref' do
+      allow(cmd).to receive(:run) do |*argv|
+        File.write(argv[argv.index('--output-lock-file') + 1], JSON.generate(old_data))
+        warning = "warning: could not get HEAD ref for repository '#{url}'; using expired cached ref 'refs/heads/main'"
+        TTY::Command::Result.new(0, '', warning)
+      end
+
+      response = update(commit: true)
+      expect(response).to include(status: :error, changed: false)
+      expect(response[:issues].join).to include('used a cached ref')
+      expect(response[:issues].join).not_to include(url, 'refs/heads/main')
+      expect(File).not_to exist(cache)
+      expect_preserved
+    end
+  end
+
   it 'preserves the checkout when Nix exits unsuccessfully' do
     allow(cmd).to receive(:run) { TTY::Command.new(printer: :null).run('sh', '-c', 'exit 1') }
     expect(update(commit: true)).to include(status: :error, changed: false)
@@ -235,7 +331,7 @@ RSpec.describe ConfCtl::Inputs::GuardedUpdate do
     File.write(File.join(@conf_dir, 'flake.lock'), JSON.generate(old_data))
     git_commit_all(@conf_dir, 'fixture: second input')
     @before_state = repository_state
-    allow(provider).to receive(:compare).with(hash_including(repo: 'other')).and_return(:behind)
+    allow(provider).to receive(:compare).with(hash_including(url: 'https://github.com/example/other')).and_return(:behind)
     expect(update(commit: true)).to include(status: :unchanged, changed: false)
     expect_preserved
   end
@@ -290,10 +386,10 @@ RSpec.describe ConfCtl::Inputs::GuardedUpdate do
     end
 
     it 'skips a parent attempt with an excluded descendant rewind without installing or committing' do
-      allow(provider).to receive(:compare).with(hash_including(repo: 'nixpkgs')).and_return(:behind)
+      allow(provider).to receive(:compare).with(hash_including(url: 'https://github.com/example/nixpkgs')).and_return(:behind)
       expect(ConfCtl::GitRepoMirror).not_to receive(:new)
       expect(update(commit: true, changelog: true)).to include(status: :unchanged, changed: false)
-      expect(provider).to have_received(:compare).with(hash_including(repo: 'nixpkgs'))
+      expect(provider).to have_received(:compare).with(hash_including(url: 'https://github.com/example/nixpkgs'))
       expect_preserved
     end
   end
@@ -348,7 +444,7 @@ RSpec.describe ConfCtl::Inputs::GuardedUpdate do
     end
 
     it 'uses deterministic attempts, retains accepted references and commits only forward inputs once' do
-      allow(provider).to receive(:compare).with(hash_including(repo: 'source')).and_return(:behind)
+      allow(provider).to receive(:compare).with(hash_including(url: 'https://github.com/example/source')).and_return(:behind)
       expect(ConfCtl::Inputs::GitCommit).to receive(:commit!).once do |**args|
         expect(args[:message]).to eq("inputs: update other, third\n\nother: aaaaaaaa -> bbbbbbbb\nthird: aaaaaaaa -> bbbbbbbb")
       end
@@ -367,7 +463,7 @@ RSpec.describe ConfCtl::Inputs::GuardedUpdate do
       expect(final['nodes']['third']['locked']['rev']).to eq(new_rev)
     end
 
-    %i[diverged error nix metadata source removal].each do |failure|
+    %i[diverged error nix cached_git_ref metadata source removal].each do |failure|
       it "installs nothing when #{failure} follows accepted temporary work" do
         allow(cmd).to receive(:run) do |*argv|
           target = argv.last
@@ -383,15 +479,23 @@ RSpec.describe ConfCtl::Inputs::GuardedUpdate do
             end
           end
           File.write(argv[argv.index('--output-lock-file') + 1], JSON.generate(reference))
-          result
+          if target == 'source' && failure == :cached_git_ref
+            expect(reference['nodes']['other']['locked']['rev']).to eq(new_rev)
+            warning = "warning: could not update local clone of Git repository 'https://gitlab.example.invalid/group/project.git'; continuing with the most recent version"
+            TTY::Command::Result.new(0, '', warning)
+          else
+            result
+          end
         end
         if failure == :error
-          allow(provider).to receive(:compare).with(hash_including(repo: 'source')).and_raise(ConfCtl::Inputs::GitCompare::Error, 'no evidence')
+          allow(provider).to receive(:compare).with(hash_including(url: 'https://github.com/example/source')).and_raise(ConfCtl::Inputs::GitCompare::Error, 'no evidence')
         elsif failure == :diverged
-          allow(provider).to receive(:compare).with(hash_including(repo: 'source')).and_return(:diverged)
+          allow(provider).to receive(:compare).with(hash_including(url: 'https://github.com/example/source')).and_return(:diverged)
         end
-        expected = %i[error nix].include?(failure) ? :error : :rejected
-        expect(update(inputs: %w[other source], commit: true)).to include(status: expected, changed: false, changes: [])
+        expected = %i[error nix cached_git_ref].include?(failure) ? :error : :rejected
+        response = update(inputs: %w[other source], commit: true)
+        expect(response).to include(status: expected, changed: false, changes: [])
+        expect(response[:issues].join).to include('used a cached ref') if failure == :cached_git_ref
         expect_preserved
       end
     end
@@ -492,7 +596,7 @@ RSpec.describe ConfCtl::Inputs::GuardedUpdate do
       File.write(argv[argv.index('--output-lock-file') + 1], JSON.generate(reference))
       result
     end
-    allow(provider).to receive(:compare).with(hash_including(repo: 'shared', old_rev: new_rev, new_rev: old_rev)).and_return(:behind)
+    allow(provider).to receive(:compare).with(hash_including(url: 'https://github.com/example/shared', old_rev: new_rev, new_rev: old_rev)).and_return(:behind)
     response = update(inputs: %w[source a-shared], commit: true)
     expect(response).to include(status: :updated, updated_inputs: ['a-shared'])
     expect(response[:skipped].map { |a| a[:input] }).to eq(['source'])
