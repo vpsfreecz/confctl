@@ -73,10 +73,9 @@ module ConfCtl::Cli
     end
 
     def check_update
-      require_args!
       old_lock = ConfCtl::FlakeLock.load(opts['old-lock'])
       new_lock = ConfCtl::FlakeLock.load(opts['new-lock'])
-      result = ConfCtl::Inputs::ForwardGuard.new.validate(old_lock, new_lock)
+      result = ConfCtl::Inputs::ForwardGuard.new.validate(old_lock, new_lock, inputs: args.empty? ? nil : args)
       ensure_update_success!(status: result.status, issues: result.issues)
       print_update_summary(ConfCtl::FlakeLockDiff.from_guard(result.changes, old_lock, new_lock))
     rescue JSON::ParserError

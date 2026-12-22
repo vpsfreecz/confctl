@@ -181,8 +181,7 @@ unselected dependencies and aliases.
 Selected paths with the same source and revision range share one Git log. If
 only dependencies change, the message contains just a title naming the requested
 inputs, such as `inputs: update vpsadminos`. `--no-changelog` omits all Git logs
-while retaining selected revision summaries. Ancestry validation still checks
-the complete input graph.
+while retaining selected revision summaries.
 
 The Nix package starts confctl with its packaged Ruby gems and ignores inherited
 `RUBYOPT` options for that Ruby process. It retains `RUBYOPT` and `BUNDLE_*`
@@ -197,24 +196,26 @@ deduplicates shared targets. For example, a root `nixpkgs` following
 confctl attempts selected terminal inputs in lexical order, once each. Aliases
 that resolve to the same terminal input share one attempt. Nix generates each
 complete candidate in temporary files beside the original flake, using the last
-accepted lock as its reference. confctl validates every reachable dependency,
-including descendants and aliases, by logical path rather than generated node ID.
+accepted lock as its reference. The guard checks only the inputs selected
+by the command. `--all` selects the root inputs. Channel and machine commands
+select the input names mapped to the requested roles. A selected alias protects
+its resolved target. You can also name a nested input directly.
 
-If a candidate contains revisions behind the retained commits and has no other
-policy or evidence failures, confctl skips the entire attempt and continues with
-the next selected input. The skipped candidate never becomes a reference. For
-example, a parent upgrade with a nested dependency that moves backward is skipped
-as a whole. Equal sources succeed without changes. Descendant candidates can
-advance independent inputs even when another input is skipped.
+For example, if you pin a fix from a release branch while the tracked NixOS
+channel is behind, confctl keeps your pin and continues with the other inputs.
+Once the channel contains the fix commit, updates resume. If an upstream
+project removes or rewinds one of its own dependencies, that change is allowed
+unless you also selected that dependency. The update summary still reports
+changes to dependencies.
 
-A candidate with divergence, source changes, removed paths, changed metadata at
-the same revision, or evidence errors still fails the invocation. No accepted
-temporary work is installed on failure. Each selected name must keep resolving
-to its original terminal path throughout accepted steps; redirection or missing
-selections fail rather than silently changing the requested work.
+At each step confctl checks every selected name against the last accepted lock.
+If the only failures are older revisions, it skips the whole attempt and keeps
+that lock as the reference. Divergent history, a changed source, a missing or
+redirected selection, changed metadata at the same revision or unavailable
+evidence stops the invocation. No temporary work is installed on failure.
 
-After all attempts, confctl strictly validates the accumulated graph against the
-original lock, rechecks local lock bytes, root `flake.nix`, Git HEAD, index
+After all attempts, confctl checks the selected inputs against the original
+lock, rechecks local lock bytes, root `flake.nix`, Git HEAD, index
 entries and tracked checkout state, then atomically installs once and commits
 once when requested. An all-skipped or unchanged run preserves the exact lock
 bytes and creates no commit. Summaries identify skipped attempts and their
@@ -223,7 +224,7 @@ accepted attempt may advance a shared dependency involved in an earlier skip.
 The deterministic pass can conservatively skip interdependent updates; it does
 not search for the largest acceptable combination or retry skipped attempts.
 
-Each existing Git revision must equal or be an ancestor of its replacement in
+Each selected Git revision must equal or be an ancestor of its replacement in
 the same source. The guard supports `github.com` lock entries and generic
 `type = "git"` entries, including `flake = false` inputs. Both require full
 SHA-1 commit IDs. For generic entries, Git uses the locked repository URL over
@@ -272,11 +273,12 @@ sequentially, without concurrent old/new writers. Mirror locks are released
 before commit hooks run. Changelog failures retain their existing soft error
 behavior; they cannot turn a failed ancestry check into an accepted update.
 
-Source, fetcher or extraction changes require manual review. A change to locked
-attributes at the same revision also rejects, including a changed `narHash`.
-Previously reachable paths cannot disappear. New paths must contain supported
-immutable Git sources. Unchanged unsupported sources may remain; changed path,
-tarball, indirect or other unsupported sources fail with an evidence error.
+For selected inputs, source, fetcher or extraction changes require manual
+review. A change to locked attributes at the same revision also rejects,
+including a changed `narHash`.
+New root inputs in a check of all roots must contain supported immutable Git
+sources. Unchanged unsupported sources may remain. Changed path, tarball,
+indirect or other unsupported sources in scope fail with an evidence error.
 The check does not prove that live path-source contents stayed unchanged.
 Changing the original branch/ref declaration alone is not a source-content
 change when the locked source is identical.
@@ -293,7 +295,8 @@ multi-command job are not undone when a later invocation fails.
 
 Exit status is `0` for accepted updates, unchanged sources and skipped behind
 attempts, `3` for other known policy rejections, and `1` for missing or unsupported
-evidence and tool errors. Independent forward inputs can be installed in the
+evidence and tool errors. An unknown baseline input or a redirected alias is
+a selection error and returns `1`. Independent forward inputs can be installed in the
 same successful invocation as skipped inputs. Both nonzero statuses must stop
 publication. `--downgrade` only changes changelog direction and cannot bypass
 `--forward-only`. Unflagged manual updates and
@@ -320,14 +323,17 @@ confctl inputs update --forward-only --commit --no-changelog nixpkgs
 # Run the repository's required checks here.
 final_lock=$(mktemp)
 git show HEAD:flake.lock > "$final_lock"
-confctl inputs check-update --old-lock "$baseline" --new-lock "$final_lock"
+confctl inputs check-update --old-lock "$baseline" --new-lock "$final_lock" nixpkgs
 # Publish only after every preceding command succeeded.
 ```
 
-`check-update` reads both lock files and strictly applies the complete-graph
-policy. A behind revision in the supplied final artifact is a rejection with
-exit status `3`; it is not a skipped update attempt. Acceptance returns `0`, and
-evidence or tool errors return `1`. The command does not invoke Nix, install a
+Pass the input names selected across the workflow after the two lock flags.
+Use flake input names, including any selected aliases or nested paths. Each
+name must exist in the baseline. With no names, `check-update` checks all
+root inputs. Both modes check the lock structure and report the full diff.
+An older revision of a checked input in the final lock returns exit status
+`3`, even though the updater would have skipped that attempt. Acceptance
+returns `0`. Selection, evidence and tool errors return `1`. The command does not invoke Nix, install a
 lock or commit. It can run without confctl cluster outputs.
 
 Use an ordinary non-force Git push after successful checks. If the target branch

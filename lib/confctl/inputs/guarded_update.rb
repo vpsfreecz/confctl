@@ -40,20 +40,18 @@ module ConfCtl
             updated_inputs = []
 
             groups.each do |target, requested_inputs|
-              verify_selections!(LockGraph.new(accepted), groups)
               FileUtils.rm_f(output)
               yield reference, output, [target]
               raise ConfCtl::Error, 'Nix did not produce a candidate lock' unless File.file?(output)
 
               candidate = FlakeLock.load(output)
-              result = @guard.validate(accepted, candidate)
+              result = @guard.validate(accepted, candidate, inputs: @inputs)
               if result.behind_only?
                 skipped << { input: target, requested_inputs: requested_inputs, rejections: result.rejections }
                 next
               end
               return outcome(result.status, issues: result.issues) unless result.success?
 
-              verify_selections!(LockGraph.new(candidate), groups)
               next if result.status == :unchanged
 
               File.rename(output, reference)
@@ -61,7 +59,7 @@ module ConfCtl
               updated_inputs.concat(requested_inputs)
             end
 
-            result = @guard.validate(old_lock, accepted)
+            result = @guard.validate(old_lock, accepted, inputs: @inputs)
             return outcome(result.status, issues: result.issues) unless result.success?
 
             verify_snapshot!
@@ -97,16 +95,6 @@ module ConfCtl
 
       def selection_groups(graph)
         @inputs.uniq.sort.group_by { |name| graph.resolve_path(name).terminal_path }.sort.to_h
-      end
-
-      def verify_selections!(graph, groups)
-        groups.each do |target, names|
-          names.each do |name|
-            next if graph.resolve_path(name).terminal_path == target
-
-            raise ConfCtl::Error, "selected input '#{name}' now resolves to a different target; retry from a fresh baseline"
-          end
-        end
       end
 
       def snapshot!

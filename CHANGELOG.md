@@ -1,11 +1,14 @@
 # Unreleased
 
+- Limit `--forward-only` to the inputs selected for update. Upstream projects
+  can change or drop their dependencies. Pass the same input names to
+  `inputs check-update` to verify the final lock. It defaults to all root inputs.
 - Treat an older upstream revision as no update in `inputs update --forward-only`.
   Keep the current pin and continue updating independent inputs. Attempt selected
   inputs in lexical order of their resolved paths, then install and commit the
   accepted lock once. Divergence and other policy or evidence failures still stop
-  the update. `inputs check-update` remains strict: a supplied lock containing a
-  revision behind its baseline returns exit status 3.
+  the update. `inputs check-update` returns exit status 3 if a checked input
+  falls behind its baseline.
 
 - Remove software-pin configuration, commands, migration helper and pin metadata.
   Cluster configurations now require `flake.nix`. Migrate with confctl v3 before

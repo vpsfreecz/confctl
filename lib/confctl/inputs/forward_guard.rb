@@ -40,23 +40,37 @@ module ConfCtl
         @provider = provider
       end
 
-      def validate(old_lock, candidate_lock)
+      def validate(old_lock, candidate_lock, inputs: nil)
         old_entries = LockGraph.new(old_lock).entries
         new_entries = LockGraph.new(candidate_lock).entries
+        paths = old_entries.keys | new_entries.keys
+        selected = inputs || paths.reject { |path| path.include?('/') }
+        if inputs
+          unknown = inputs - old_entries.keys
+          raise LockGraph::Error, "Unknown input '#{unknown.first}' in baseline" unless unknown.empty?
+        end
+
         changes = []
         rejected = []
         rejections = []
         errors = []
         cache = {}
 
-        (old_entries.keys | new_entries.keys).sort.each do |path|
-          old_node = old_entries[path]&.node
-          new_node = new_entries[path]&.node
+        paths.sort.each do |path|
+          old_entry = old_entries[path]
+          new_entry = new_entries[path]
+          if selected.include?(path) && old_entry && new_entry && old_entry.terminal_path != new_entry.terminal_path
+            raise LockGraph::Error, "selected input '#{path}' now resolves to a different target; retry from a fresh baseline"
+          end
+
+          old_node = old_entry&.node
+          new_node = new_entry&.node
           next if same_source?(old_node, new_node)
 
           change = Change.new(path: path, old_node: old_node, new_node: new_node)
           changes << change
-          check_change(change, rejected, rejections, cache)
+          # Keep the full diff for installation and reporting, even for dependency-only updates.
+          check_change(change, rejected, rejections, cache) if selected.include?(path)
         rescue UnsupportedSource, GitCompare::Error => e
           errors << "#{path}: #{e.message}"
         end

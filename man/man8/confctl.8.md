@@ -555,8 +555,9 @@ Use retained confctl v3 for old software-pin generations.
       Update all root inputs.
 
     `--forward-only`
-      Validate the complete lock graph before installation. Every existing Git
-      revision must remain an ancestor in the same supported source. Requires
+      Check only selected inputs, following aliases to their targets.
+      Each selected Git revision must remain an ancestor in the same supported
+      source. Dependencies are checked only if selected separately. Requires
       Nix 2.19 or newer, an existing tracked version-7 lock and a clean tracked
       checkout and index. Attempts terminal update paths in lexical order,
       deduplicating follows aliases. Behind-only attempts are skipped as a whole;
@@ -569,9 +570,11 @@ Use retained confctl v3 for old software-pin generations.
       installation leaves the validated lock in place. Both nonzero statuses stop
       publication. `--downgrade` does not bypass this guard.
 
-`confctl inputs check-update` `--old-lock` *file* `--new-lock` *file*
-  Read two locks and apply the same complete-graph ancestry policy as
-  `--forward-only`. Does not update, install or commit a lock, and does not
+`confctl inputs check-update` `--old-lock` *file* `--new-lock` *file* [*input-name* ...]
+  Apply the ancestry policy of `--forward-only` to the named inputs.
+  List the names selected for update, including aliases and nested paths.
+  With no names, check all root inputs. Report the full lock diff.
+  Does not update, install or commit a lock, and does not
   require cluster outputs. It may populate or fetch the shared Git mirror cache.
   Returns 0 on acceptance, 3 on policy rejection (including behind revisions)
   and 1 on evidence or tool errors. It validates the supplied final artifact
@@ -631,8 +634,9 @@ Use retained confctl v3 for old software-pin generations.
       generating the commit changelog direction.
 
     `--forward-only`
-      Validate the complete lock graph before installation. Every existing Git
-      revision must remain an ancestor in the same supported source. Requires
+      Check only selected inputs, following aliases to their targets.
+      Each selected Git revision must remain an ancestor in the same supported
+      source. Dependencies are checked only if selected separately. Requires
       Nix 2.19 or newer, an existing tracked version-7 lock and a clean tracked
       checkout and index. Attempts terminal update paths in lexical order,
       deduplicating follows aliases. Behind-only attempts are skipped as a whole;
@@ -686,8 +690,9 @@ Use retained confctl v3 for old software-pin generations.
       generating the commit changelog direction.
 
     `--forward-only`
-      Validate the complete lock graph before installation. Every existing Git
-      revision must remain an ancestor in the same supported source. Requires
+      Check only selected inputs, following aliases to their targets.
+      Each selected Git revision must remain an ancestor in the same supported
+      source. Dependencies are checked only if selected separately. Requires
       Nix 2.19 or newer, an existing tracked version-7 lock and a clean tracked
       checkout and index. Attempts terminal update paths in lexical order,
       deduplicating follows aliases. Behind-only attempts are skipped as a whole;

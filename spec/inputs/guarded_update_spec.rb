@@ -324,16 +324,15 @@ RSpec.describe ConfCtl::Inputs::GuardedUpdate do
     expect(repository_state.slice(:index, :head)).to eq(@before_state.slice(:index, :head))
   end
 
-  it 'skips a whole attempt when it regresses another reachable input' do
+  it 'leaves unselected inputs outside the ancestry check' do
     old_data['nodes']['entry']['inputs']['other'] = 'other'
     old_data['nodes']['other'] = { 'locked' => old_data['nodes']['source']['locked'].merge('repo' => 'other') }
     candidate['nodes']['other']['locked']['rev'] = 'c' * 40
     File.write(File.join(@conf_dir, 'flake.lock'), JSON.generate(old_data))
     git_commit_all(@conf_dir, 'fixture: second input')
     @before_state = repository_state
-    allow(provider).to receive(:compare).with(hash_including(url: 'https://github.com/example/other')).and_return(:behind)
-    expect(update(commit: true)).to include(status: :unchanged, changed: false)
-    expect_preserved
+    expect(update(commit: true)).to include(status: :updated, changed: true)
+    expect(provider).not_to have_received(:compare).with(hash_including(url: 'https://github.com/example/other'))
   end
 
   context 'when a selected input has a changed descendant' do
@@ -385,11 +384,18 @@ RSpec.describe ConfCtl::Inputs::GuardedUpdate do
       expect(ConfCtl::Inputs::GitCommit).to have_received(:commit!).with(hash_including(message: "inputs: update source/nixpkgs to cccccccc\n\nsource/nixpkgs: aaaaaaaa -> cccccccc"))
     end
 
-    it 'skips a parent attempt with an excluded descendant rewind without installing or committing' do
+    it 'installs a parent update without looking up descendant history' do
+      expect(update(commit: true)).to include(status: :updated, changed: true)
+      expect(provider).not_to have_received(:compare).with(hash_including(url: 'https://github.com/example/nixpkgs'))
+      expect(JSON.parse(File.read(File.join(@conf_dir, 'flake.lock')))).to eq(candidate)
+    end
+
+    it 'retains a manual pin when an explicitly selected nested input is behind' do
+      candidate['nodes']['source']['locked']['rev'] = old_rev
       allow(provider).to receive(:compare).with(hash_including(url: 'https://github.com/example/nixpkgs')).and_return(:behind)
-      expect(ConfCtl::GitRepoMirror).not_to receive(:new)
-      expect(update(commit: true, changelog: true)).to include(status: :unchanged, changed: false)
-      expect(provider).to have_received(:compare).with(hash_including(url: 'https://github.com/example/nixpkgs'))
+      response = update(inputs: ['source/nixpkgs'], commit: true)
+      expect(response).to include(status: :unchanged, changed: false)
+      expect(response[:skipped].first[:input]).to eq('source/nixpkgs')
       expect_preserved
     end
   end
@@ -475,7 +481,7 @@ RSpec.describe ConfCtl::Inputs::GuardedUpdate do
             when :nix then raise ConfCtl::Error, 'Nix failed'
             when :metadata then reference['nodes'][target]['locked'].merge!('rev' => old_rev, 'narHash' => 'changed')
             when :source then reference['nodes'][target]['locked']['repo'] = 'different'
-            when :removal then reference['nodes']['entry']['inputs'].delete('third')
+            when :removal then reference['nodes']['entry']['inputs'].delete('source')
             end
           end
           File.write(argv[argv.index('--output-lock-file') + 1], JSON.generate(reference))
@@ -511,11 +517,11 @@ RSpec.describe ConfCtl::Inputs::GuardedUpdate do
     git_commit_all(@conf_dir, 'fixture: mixed rejection')
     @before_state = repository_state
     allow(provider).to receive(:compare).and_return(:behind)
-    expect(update(commit: true)).to include(status: :rejected, changed: false)
+    expect(update(inputs: %w[source other], commit: true)).to include(status: :rejected, changed: false)
     expect_preserved
   end
 
-  it 'checks the final accepted graph strictly against the original baseline' do
+  it 'checks the final selections strictly against the original baseline' do
     allow(provider).to receive(:compare).and_return(:ahead, :behind)
     expect(update(commit: true)).to include(status: :rejected, changed: false)
     expect_preserved

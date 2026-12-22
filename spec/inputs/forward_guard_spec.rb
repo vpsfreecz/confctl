@@ -52,7 +52,7 @@ RSpec.describe ConfCtl::Inputs::ForwardGuard do
     expect(result.changes.first.old_rev).to eq('a' * 40)
   end
 
-  it 'checks all nested changes when the root revision is equal and deduplicates alias evidence' do
+  it 'checks root aliases and reports their targets' do
     candidate = graph
     candidate['nodes']['l']['locked']['rev'] = 'c' * 40
     compare(url: 'https://github.com/example/dependency', old_rev: 'b' * 40)
@@ -61,13 +61,37 @@ RSpec.describe ConfCtl::Inputs::ForwardGuard do
     expect(result.changes.map(&:path)).to eq(['alias', 'parent/leaf'])
   end
 
-  it 'rejects a nested rollback even when its parent advances' do
+  it 'allows a parent to drop unselected dependencies including their follows aliases' do
+    baseline = graph
+    baseline['nodes']['entry']['inputs'].delete('alias')
+    baseline['nodes']['p']['inputs']['treefmt-nix'] = 'l'
+    baseline['nodes']['p']['inputs']['formatter'] = %w[parent treefmt-nix]
+    baseline['nodes']['l']['inputs'] = { 'nixpkgs' => 'pkgs' }
+    baseline['nodes']['pkgs'] = source('b' * 40, 'nixpkgs')
+    candidate = Marshal.load(Marshal.dump(baseline))
+    candidate['nodes']['p']['locked']['rev'] = 'c' * 40
+    candidate['nodes']['p'].delete('inputs')
+    compare
+    result = guard.validate(baseline, candidate)
+    expect(result).to be_success
+    expect(result.changes.map(&:path)).to include('parent/treefmt-nix', 'parent/formatter/nixpkgs')
+  end
+
+  it 'ignores unselected source changes even when a root alias points to them' do
+    candidate = graph
+    candidate['nodes']['l']['locked'] = { 'type' => 'path', 'path' => '/new' }
+    expect(provider).not_to receive(:compare)
+    expect(guard.validate(graph, candidate, inputs: ['parent'])).to be_success
+    expect(guard.validate(graph, candidate, inputs: ['alias'])).to be_error
+  end
+
+  it 'rejects an explicitly selected nested rollback even when its parent advances' do
     candidate = graph
     candidate['nodes']['p']['locked']['rev'] = 'c' * 40
     candidate['nodes']['l']['locked']['rev'] = 'd' * 40
     compare
     compare(url: 'https://github.com/example/dependency', old_rev: 'b' * 40, new_rev: 'd' * 40, result: :behind)
-    result = guard.validate(graph, candidate)
+    result = guard.validate(graph, candidate, inputs: %w[parent parent/leaf])
     expect(result).to be_rejected
     expect(result).not_to be_success
     expect(result.issues.join).to include('parent/leaf', 'behind', 'b' * 40, 'd' * 40)
@@ -369,7 +393,7 @@ RSpec.describe ConfCtl::Inputs::ForwardGuard do
     candidate = graph
     candidate['nodes']['l']['locked']['rev'] = 'c' * 40
     expect(provider).to receive(:compare).once.and_raise(ConfCtl::Inputs::GitCompare::Error, 'Unavailable evidence')
-    result = guard.validate(graph, candidate)
+    result = guard.validate(graph, candidate, inputs: %w[alias parent/leaf])
     expect(result).to be_error
     expect(result.issues.size).to eq(2)
   end
@@ -395,8 +419,7 @@ RSpec.describe ConfCtl::Inputs::ForwardGuard do
     expect(result).to be_behind_only
     expect(result).not_to be_success
     expect(result.rejections.map { |r| [r.kind, r.path, r.old_rev, r.new_rev] }).to eq([
-                                                                                         [:behind, 'alias', 'b' * 40, 'c' * 40],
-                                                                                         [:behind, 'parent/leaf', 'b' * 40, 'c' * 40]
+                                                                                         [:behind, 'alias', 'b' * 40, 'c' * 40]
                                                                                        ])
   end
 

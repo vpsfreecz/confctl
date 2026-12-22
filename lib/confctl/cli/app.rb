@@ -84,13 +84,14 @@ module ConfCtl::Cli
           c.desc 'Update all root inputs (dangerous; normally specify names)'
           c.switch :all, default_value: false
 
-          c.desc 'Skip behind inputs and require forward ancestry for accepted updates'
+          c.desc 'Check selected inputs only and skip older upstream revisions'
           c.switch :'forward-only', default_value: false
 
           c.action(&Command.run(c, Inputs::Root, :update))
         end
 
-        inputs.desc 'Check lock graph ancestry without updating or committing'
+        inputs.desc 'Check ancestry of named inputs or all root inputs'
+        inputs.arg_name '[input-name ...]'
         inputs.command :'check-update' do |c|
           c.flag 'old-lock', arg_name: 'file', required: true
           c.flag 'new-lock', arg_name: 'file', required: true
@@ -130,7 +131,7 @@ module ConfCtl::Cli
             c.switch :changelog, default_value: true
             c.switch :editor, default_value: true
             c.switch %i[d downgrade], default_value: false
-            c.desc 'Skip behind inputs and require forward ancestry for accepted updates'
+            c.desc 'Check selected inputs only and skip older upstream revisions'
             c.switch :'forward-only', default_value: false
 
             c.action(&Command.run(c, Inputs::Channels, :update))
@@ -158,7 +159,7 @@ module ConfCtl::Cli
             c.switch :changelog, default_value: true
             c.switch :editor, default_value: true
             c.switch %i[d downgrade], default_value: false
-            c.desc 'Skip behind inputs and require forward ancestry for accepted updates'
+            c.desc 'Check selected inputs only and skip older upstream revisions'
             c.switch :'forward-only', default_value: false
 
             c.action(&Command.run(c, Inputs::Machines, :update))

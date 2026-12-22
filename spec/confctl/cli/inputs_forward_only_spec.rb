@@ -101,7 +101,7 @@ RSpec.describe 'check-update CLI statuses' do
     }
   end
 
-  def check_locks(candidate)
+  def check_locks(candidate, *inputs)
     Dir.mktmpdir('confctl-check-update-') do |dir|
       old_path = File.join(dir, 'old.lock')
       new_path = File.join(dir, 'new.lock')
@@ -109,7 +109,7 @@ RSpec.describe 'check-update CLI statuses' do
       File.write(new_path, JSON.generate(candidate))
       old_bytes = File.binread(old_path)
       new_bytes = File.binread(new_path)
-      res = run_confctl('inputs', 'check-update', '--old-lock', old_path, '--new-lock', new_path, chdir: dir)
+      res = run_confctl('inputs', 'check-update', '--old-lock', old_path, '--new-lock', new_path, *inputs, chdir: dir)
       expect(File.binread(old_path)).to eq(old_bytes)
       expect(File.binread(new_path)).to eq(new_bytes)
       yield res
@@ -121,6 +121,16 @@ RSpec.describe 'check-update CLI statuses' do
       expect(res.status.exitstatus).to eq(0), res.err
       expect(res.out).to include('No changes.')
     end
+  end
+
+  it 'checks only named inputs and rejects an unknown selection' do
+    old_lock['nodes']['source']['inputs'] = { 'leaf' => 'leaf' }
+    old_lock['nodes']['leaf'] = { 'locked' => { 'type' => 'path', 'path' => '/leaf' } }
+    candidate = Marshal.load(Marshal.dump(old_lock))
+    candidate['nodes']['source'].delete('inputs')
+    check_locks(candidate, 'source') { |res| expect(res.status.exitstatus).to eq(0), res.err }
+    check_locks(candidate, 'source/leaf') { |res| expect(res.status.exitstatus).to eq(3), res.err }
+    check_locks(candidate, 'missing') { |res| expect(res.status.exitstatus).to eq(1), res.err }
   end
 
   it 'returns 3 when a previously reachable dependency is removed' do
